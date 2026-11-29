@@ -2,35 +2,34 @@
 Одна транзакция, откат при сбое — против СБОЯ он корректен.
 Против КОНКУРЕНЦИИ — нет. Это вы и исследуете. Правите только этот файл.
 """
-from sqlalchemy import select, update
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 from models import User, Product, Order
 
 class OutOfStockError(Exception): pass
 class InsufficientFundsError(Exception): pass
 
 def create_order(session, user_id, product_id):
-    with session.begin():
-        user = session.execute(
-            select(User).where(User.id == user_id).with_for_update()
-        ).scalar_one_or_none()
+    session.connection(execution_options={"isolation_level": "SERIALIZABLE"})
+    try:
+        with session.begin():
+            user = session.get(User, user_id)
+            if user is None:
+                raise LookupError("Пользователь не найден")
 
-        if user is None:
-            raise LookupError("Пользователь не найден")
+            product = session.get(Product, product_id)
+            if product is None:
+                raise LookupError("Товар не найден")
 
-        product = session.execute(
-            select(Product).where(Product.id == product_id).with_for_update()
-        ).scalar_one_or_none()
+            price = product.price
 
-        if product is None:
-            raise LookupError("Товар не найден")
+            if product.stock <= 0:
+                raise OutOfStockError("Товара нет в наличии")
+            if user.balance < price:
+                raise InsufficientFundsError("Недостаточно средств")
 
-        price = product.price
-
-        if product.stock <= 0:
-            raise OutOfStockError("Товара нет в наличии")
-        if user.balance < price:
-            raise InsufficientFundsError("Недостаточно средств")
-
-        user.balance -= price
-        product.stock -= 1
-        session.add(Order(user_id=user_id, product_id=product_id, amount=price))
+            user.balance -= price
+            product.stock -= 1
+            session.add(Order(user_id=user_id, product_id=product_id, amount=price))
+    except Exception as e:
+        raise
